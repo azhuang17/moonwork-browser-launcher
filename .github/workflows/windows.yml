@@ -1,0 +1,53 @@
+name: Windows launcher
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Compile launcher
+        shell: pwsh
+        run: rustc --edition=2021 -C opt-level=2 --crate-name launcher claude-launcher.rs -o claude-launcher.exe
+      - name: Exercise browser lifecycle using an isolated profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $distribution = Join-Path $env:ProgramFiles 'Google/Chrome/Application'
+          Copy-Item -LiteralPath $distribution -Destination 'chrome-win' -Recurse
+          $profile = Join-Path $env:RUNNER_TEMP 'moonwork-test-profile'
+          $config = [Diagnostics.ProcessStartInfo]::new((Resolve-Path 'claude-launcher.exe').Path)
+          $config.UseShellExecute = $false
+          $config.RedirectStandardInput = $true
+          $config.RedirectStandardOutput = $true
+          foreach ($arg in @($profile, '--headless', '--disable-background-networking', 'about:blank')) { $config.ArgumentList.Add($arg) }
+          $launcher = [Diagnostics.Process]::Start($config)
+          try {
+            $line = $launcher.StandardOutput.ReadLineAsync()
+            if (!$line.Wait(30000) -or $line.Result -ne 'ready') { throw 'Launcher did not signal readiness' }
+            $deadline = [datetime]::UtcNow.AddSeconds(30)
+            do {
+              $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($launcher.Id) AND Name = 'chrome.exe'"
+              if ($child -and (Test-Path -LiteralPath (Join-Path $profile 'Default'))) { break }
+              Start-Sleep -Milliseconds 300
+            } while ([datetime]::UtcNow -lt $deadline)
+            if (!$child -or !(Test-Path -LiteralPath (Join-Path $profile 'Default'))) { throw 'Browser failed to initialize isolated profile' }
+            $browserPid = $child.ProcessId
+            $launcher.StandardInput.WriteLine('close')
+            $launcher.StandardInput.Flush()
+            if (!$launcher.WaitForExit(20000) -or $launcher.ExitCode -ne 0) { throw 'Launcher did not exit successfully' }
+            if (Get-Process -Id $browserPid -ErrorAction SilentlyContinue) { throw 'Browser process did not exit' }
+          } finally {
+            if (!$launcher.HasExited) { $launcher.Kill($true) }
+            $launcher.Dispose()
+          }
+      - name: Save unsigned Windows executable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: moonwork-browser-launcher-unsigned-win-x64
+          path: claude-launcher.exe
+          if-no-files-found: error
