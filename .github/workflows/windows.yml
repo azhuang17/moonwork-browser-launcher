@@ -1,6 +1,8 @@
 name: Windows launcher
 on:
   push:
+  release:
+    types: [published]
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,7 +11,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Compile launcher
         shell: pwsh
         run: rustc --edition=2021 -C opt-level=2 --crate-name launcher claude-launcher.rs -o claude-launcher.exe
@@ -46,8 +48,25 @@ jobs:
             $launcher.Dispose()
           }
       - name: Save unsigned Windows executable
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: moonwork-browser-launcher-unsigned-win-x64
           path: claude-launcher.exe
           if-no-files-found: error
+  publish:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: moonwork-browser-launcher-unsigned-win-x64
+      - name: Attach tested executable and SHA-256 checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum claude-launcher.exe > SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" claude-launcher.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
